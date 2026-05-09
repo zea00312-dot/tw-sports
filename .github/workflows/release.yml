@@ -17,6 +17,9 @@ jobs:
         with:
           go-version: '1.21'
 
+      - name: Download dependencies
+        run: go mod tidy
+
       - name: Build binaries
         run: |
           GOOS=linux  GOARCH=amd64 go build -ldflags="-s -w" -o tw-sports-linux-amd64  .

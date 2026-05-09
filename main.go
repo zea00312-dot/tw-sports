@@ -6,8 +6,9 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
+
+	"golang.org/x/net/html"
 )
 
 const sourceURL = "https://tw.sports.yahoo.com/"
@@ -16,6 +17,17 @@ type NewsItem struct {
 	Rank  int    `json:"rank"`
 	Title string `json:"title"`
 	URL   string `json:"url"`
+}
+
+func extractText(n *html.Node) string {
+	if n.Type == html.TextNode {
+		return n.Data
+	}
+	var sb strings.Builder
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		sb.WriteString(extractText(c))
+	}
+	return sb.String()
 }
 
 func fetchNews() ([]NewsItem, error) {
@@ -34,36 +46,51 @@ func fetchNews() ([]NewsItem, error) {
 		return nil, err
 	}
 
-	re := regexp.MustCompile(`<a[^>]+href="([^"]*(?:sports\.yahoo\.com|/news/)[^"]*)"[^>]*>([^<]{10,150})</a>`)
-	matches := re.FindAllSubmatch(body, -1)
+	doc, err := html.Parse(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
 
 	seen := map[string]bool{}
 	var items []NewsItem
 
-	for _, m := range matches {
-		href := string(m[1])
-		title := strings.TrimSpace(string(m[2]))
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			var href string
+			for _, attr := range n.Attr {
+				if attr.Key == "href" {
+					href = attr.Val
+					break
+				}
+			}
 
-		if seen[title] || !strings.Contains(href, "/news/") {
-			continue
+			if strings.Contains(href, "/news/") {
+				title := strings.TrimSpace(extractText(n))
+				title = strings.Join(strings.Fields(title), " ")
+
+				if len([]rune(title)) >= 10 && len([]rune(title)) <= 150 && !seen[title] {
+					seen[title] = true
+					url := href
+					if !strings.HasPrefix(url, "http") {
+						url = "https://tw.sports.yahoo.com" + url
+					}
+					items = append(items, NewsItem{
+						Rank:  len(items) + 1,
+						Title: title,
+						URL:   url,
+					})
+				}
+			}
 		}
-		seen[title] = true
-
-		url := href
-		if !strings.HasPrefix(url, "http") {
-			url = "https://tw.sports.yahoo.com" + url
-		}
-
-		items = append(items, NewsItem{
-			Rank:  len(items) + 1,
-			Title: title,
-			URL:   url,
-		})
-
-		if len(items) >= 10 {
-			break
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if len(items) >= 10 {
+				return
+			}
+			walk(c)
 		}
 	}
+	walk(doc)
 
 	return items, nil
 }
@@ -97,7 +124,7 @@ func main() {
 		fmt.Println()
 		fmt.Println("Commands:")
 		fmt.Println("  top-news         今日前 10 條體育新聞")
-		fmt.Println("  top-news --json  JSON 格式輸出")
+		fmt.Println("  top-news --json  JSON 格式輸出（agent 模式）")
 		fmt.Println("  version          版本資訊")
 		return
 	}
@@ -106,10 +133,8 @@ func main() {
 	case "top-news":
 		asJSON := len(args) > 1 && (args[1] == "--json" || args[1] == "--agent")
 		cmdTopNews(asJSON)
-
 	case "version":
-		fmt.Println("tw-sports v1.0.0")
-
+		fmt.Println("tw-sports v1.0.1")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", args[0])
 		os.Exit(2)
